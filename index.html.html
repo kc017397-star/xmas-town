@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>聖誕驚喜小鎮</title>
+<meta name="claude:search" content="互動式 3D 聖誕小鎮：輸入名字後進入雪夜小鎮，可 360 度旋轉視角、點亮聖誕樹、打開禮物盒看到個人化祝福，附背景音樂與 LINE 分享。外觀是深藍夜空、月亮、星星與飄雪的小鎮，類似 Three.js 聖誕賀卡。">
+<style>:root{color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;overflow:hidden;background:#050b24;color:#f4f1e8;font-family:"Noto Serif TC","PingFang TC","Microsoft JhengHei",serif}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+button,input,#line{font:inherit}
+button,#line{padding:.65rem 1.1rem;color:#2a1c05;background:#ffd98a;border:0;border-radius:.5rem;font-weight:600;cursor:pointer;text-decoration:none}
+button:hover,#line:hover{box-shadow:0 0 14px rgba(255,217,138,.6)}
+button:focus-visible,input:focus-visible,#line:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#intro{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.9rem;padding:1.5rem;text-align:center;background:radial-gradient(ellipse at center,rgba(5,11,36,.3),rgba(5,11,36,.85));transition:opacity 1.2s}
+#intro.out{opacity:0;pointer-events:none}
+h1{margin:0;font-size:clamp(1.8rem,6vw,3rem);letter-spacing:.2em;text-indent:.2em}
+#sub{margin:0;opacity:.85}
+#name{width:min(80vw,18rem);padding:.7rem .9rem;color:inherit;background:rgba(255,255,255,.08);border:1px solid rgba(255,217,138,.5);border-radius:.5rem;text-align:center}
+#hud{position:fixed;z-index:4;top:max(12px,env(safe-area-inset-top));right:12px;display:flex;align-items:center;gap:.6rem;padding:.35rem .6rem;background:rgba(5,11,36,.6);border-radius:2rem;backdrop-filter:blur(6px)}
+#hud button{padding:.4rem .8rem;font-size:.9rem}
+#vol{width:6rem;accent-color:#ffd98a}
+#hint{position:fixed;z-index:3;top:calc(env(safe-area-inset-top) + 4rem);left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;margin:0;padding:.4rem .9rem;text-align:center;font-size:.9rem;background:rgba(5,11,36,.6);border-radius:1rem;pointer-events:none}
+#card{position:fixed;z-index:4;left:50%;bottom:max(1rem,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(92vw,30rem);padding:1.2rem;text-align:center;background:rgba(8,16,48,.9);border:1px solid rgba(255,217,138,.5);border-radius:1rem;animation:rise .6s ease both}
+#wish{margin:0 0 1rem;font-size:clamp(1.05rem,3.6vw,1.35rem);line-height:1.9}
+#card div{display:flex;flex-wrap:wrap;justify-content:center;gap:.6rem}
+#copy,#close{background:transparent;color:#ffd98a;border:1px solid #ffd98a}
+@keyframes rise{from{opacity:0;transform:translate(-50%,20px)}to{opacity:1;transform:translate(-50%,0)}}
+@media (prefers-reduced-motion:reduce){#intro,#card{transition:none;animation:none}}
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <form id="intro" autocomplete="off">
+    <h1>聖誕驚喜小鎮</h1>
+    <p id="sub">輸入你的名字，走進雪夜小鎮</p>
+    <input id="name" maxlength="20" placeholder="你的名字" required>
+    <button>進入聖誕小鎮</button>
+  </form>
+  <div id="hud" hidden>
+    <button id="play" type="button">暫停音樂</button>
+    <input id="vol" type="range" min="0" max="1" step="0.01" value="0.5" aria-label="音量">
+  </div>
+  <p id="hint" hidden></p>
+  <section id="card" hidden>
+    <p id="wish"></p>
+    <div>
+      <a id="line" target="_blank" rel="noopener">分享到 LINE</a>
+      <button id="copy" type="button">複製連結</button>
+      <button id="close" type="button">關閉</button>
+    </div>
+  </section>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+(() => {
+'use strict';
+if (THREE.ColorManagement) THREE.ColorManagement.legacyMode = false;
+class Orbit {
+  constructor(cam, el) {
+    Object.assign(this, { cam, el, target: new THREE.Vector3(), enabled: true, autoRotate: true, autoRotateSpeed: 0.5, minDistance: 8, maxDistance: 60, maxPolarAngle: 1.5, dT: 0, dP: 0, zoom: 1, onStart: null });
+    const pts = new Map(); let pd = 0;
+    const dist = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+    el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); if (pts.size === 2) pd = dist(); if (this.onStart) this.onStart(); });
+    el.addEventListener('pointermove', (e) => {
+      const p = pts.get(e.pointerId);
+      if (!p || !this.enabled) return;
+      const dx = e.clientX - p[0], dy = e.clientY - p[1];
+      p[0] = e.clientX; p[1] = e.clientY;
+      if (pts.size === 1) { const k = (2 * Math.PI) / el.clientHeight; this.dT -= dx * k; this.dP -= dy * k; }
+      else if (pts.size === 2) { const d = dist(); this.zoom *= pd / d; pd = d; }
+    });
+    const up = (e) => pts.delete(e.pointerId);
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('wheel', (e) => { e.preventDefault(); if (this.enabled) this.zoom *= e.deltaY > 0 ? 1.1 : 1 / 1.1; }, { passive: false });
+  }
+  addEventListener(type, fn) { this.onStart = fn; }
+  update(dt = 1 / 60) {
+    const s = new THREE.Spherical().setFromVector3(this.cam.position.clone().sub(this.target));
+    const a = 0.2 * this.dT, b = 0.2 * this.dP;
+    this.dT -= a; this.dP -= b;
+    s.theta += a - (this.autoRotate ? ((2 * Math.PI) / 60) * this.autoRotateSpeed * dt : 0);
+    s.phi = Math.min(this.maxPolarAngle, Math.max(0.1, s.phi + b));
+    s.radius = Math.min(this.maxDistance, Math.max(this.minDistance, s.radius * this.zoom));
+    this.zoom = 1;
+    this.cam.position.copy(this.target).add(new THREE.Vector3().setFromSpherical(s));
+    this.cam.lookAt(this.target);
+  }
+}
+
+const isMobile = matchMedia('(pointer: coarse)').matches;
+
+function dotTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, '#fff');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
+}
+
+function createScene(canvas) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isMobile, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, isMobile ? 1.5 : 2));
+  renderer.shadowMap.enabled = true;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.physicallyCorrectLights = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050b24);
+  scene.fog = new THREE.FogExp2(0x0a1740, 0.011);
+
+  const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 600);
+  camera.position.set(0, 30, 60);
+
+  const controls = new Orbit(camera, canvas);
+  Object.assign(controls, {
+    enableDamping: true, enablePan: false, minDistance: 8, maxDistance: 60,
+    maxPolarAngle: Math.PI / 2.05, autoRotate: true, autoRotateSpeed: 0.5,
+  });
+  controls.target.set(0, 3, 0);
+  controls.addEventListener('start', () => (controls.autoRotate = false));
+
+  // 光源：天空環境光 + 月光（唯一的陰影光源）
+  scene.add(new THREE.HemisphereLight(0x7f9be0, 0x1b2a4a, 0.9));
+  const moonLight = new THREE.DirectionalLight(0xb8ccff, 2.2);
+  moonLight.position.set(-35, 50, -25);
+  moonLight.castShadow = true;
+  const sh = moonLight.shadow;
+  sh.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
+  Object.assign(sh.camera, { left: -32, right: 32, top: 32, bottom: -32, near: 1, far: 140 });
+  sh.bias = -0.0004;
+  scene.add(moonLight);
+
+  // 月亮（3D 球體 + 外圍光暈）
+  const moon = new THREE.Mesh(new THREE.SphereGeometry(9, 32, 24), new THREE.MeshBasicMaterial({ color: 0xfff6d8, fog: false }));
+  moon.position.set(-70, 60, -90);
+  const halo = new THREE.Mesh(new THREE.SphereGeometry(14, 32, 24),
+    new THREE.MeshBasicMaterial({ color: 0xbcd0ff, transparent: true, opacity: 0.14, side: THREE.BackSide, fog: false, depthWrite: false }));
+  moon.add(halo);
+  scene.add(moon);
+
+  // 星空：單一 Points 物件（1 個 draw call）
+  const N = 1500, sp = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const a = Math.random() * Math.PI * 2, v = 0.03 + Math.random() * 0.97, r = Math.sqrt(1 - v * v) * 300;
+    sp.set([Math.cos(a) * r, v * 300, Math.sin(a) * r], i * 3);
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, fog: false, depthWrite: false }));
+  scene.add(stars);
+
+  // 雪地
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(80, 64), new THREE.MeshStandardMaterial({ color: 0xe9f1ff, roughness: 0.95 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // 動態雪花粒子（CPU 更新單一 Points，數量依裝置調整）
+  const COUNT = isMobile ? 1500 : 4000, BOX = 70, TOP = 35;
+  const pos = new Float32Array(COUNT * 3), spd = new Float32Array(COUNT), ph = new Float32Array(COUNT);
+  for (let i = 0; i < COUNT; i++) {
+    pos.set([(Math.random() - 0.5) * BOX, Math.random() * TOP, (Math.random() - 0.5) * BOX], i * 3);
+    spd[i] = 1 + Math.random() * 1.8;
+    ph[i] = Math.random() * 6.28;
+  }
+  const snowGeo = new THREE.BufferGeometry();
+  snowGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ size: 0.4, map: dotTexture(), transparent: true, depthWrite: false, opacity: 0.9 }));
+  snow.frustumCulled = false;
+  scene.add(snow);
+
+  const resize = () => {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  };
+  addEventListener('resize', resize);
+  resize();
+
+  function update(dt, t) {
+    for (let i = 0; i < COUNT; i++) {
+      const j = i * 3;
+      pos[j + 1] -= spd[i] * dt;
+      pos[j] += Math.sin(t * 0.6 + ph[i]) * 0.5 * dt;
+      if (pos[j + 1] < 0) {
+        pos[j + 1] = TOP;
+        pos[j] = (Math.random() - 0.5) * BOX;
+        pos[j + 2] = (Math.random() - 0.5) * BOX;
+      }
+    }
+    snowGeo.attributes.position.needsUpdate = true;
+    stars.rotation.y += dt * 0.003;
+    controls.update(dt);
+  }
+
+  return { renderer, scene, camera, controls, update };
+}
+
+
+const mat = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...o });
+const mesh = (geo, m, x = 0, y = 0, z = 0) => {
+  const o = new THREE.Mesh(geo, m);
+  o.position.set(x, y, z);
+  o.castShadow = o.receiveShadow = true;
+  return o;
+};
+const polar = (r, a) => [Math.sin(a) * r, Math.cos(a) * r];
+
+// 共用幾何與材質
+const G = {
+  wall: new THREE.BoxGeometry(5, 3.4, 5), roof: new THREE.ConeGeometry(4.2, 2.6, 4), cap: new THREE.ConeGeometry(2.35, 1.45, 4),
+  door: new THREE.BoxGeometry(1, 1.9, 0.15), win: new THREE.BoxGeometry(0.9, 0.9, 0.1), chim: new THREE.BoxGeometry(0.7, 1.6, 0.7),
+  wreath: new THREE.TorusGeometry(0.35, 0.09, 8, 20), ball: new THREE.SphereGeometry(1, 16, 12),
+};
+const snowMat = mat(0xf4f8ff, { roughness: 1 });
+const winMat = mat(0xffc766, { emissive: 0xffa93a, emissiveIntensity: 1.6 });
+const bulbMat = mat(0xffe2a0, { emissive: 0xffd080, emissiveIntensity: 2.5 });
+const green = mat(0x1d7a3a);
+
+function house(wallColor) {
+  const g = new THREE.Group();
+  g.add(mesh(G.wall, mat(wallColor), 0, 1.7, 0));
+  const roof = mesh(G.roof, mat(0xa8322d), 0, 4.7, 0);
+  roof.rotation.y = Math.PI / 4;
+  const cap = mesh(G.cap, snowMat, 0, 5.4, 0);
+  cap.rotation.y = Math.PI / 4;
+  g.add(roof, cap);
+  g.add(mesh(G.door, mat(0x5a3a22), 0, 0.95, 2.52));
+  g.add(mesh(G.win, winMat, -1.5, 2.1, 2.52), mesh(G.win, winMat, 1.5, 2.1, 2.52));
+  const bow = mesh(G.ball, mat(0xd7263d), 0, 1.2, 2.66);
+  bow.scale.setScalar(0.09);
+  const chimneyTop = mesh(G.chim, snowMat, 1.4, 6.35, -0.8);
+  chimneyTop.scale.set(1.1, 0.15, 1.1);
+  g.add(mesh(G.wreath, green, 0, 1.55, 2.62), bow, mesh(G.chim, mat(0x7a3b2e), 1.4, 5.5, -0.8), chimneyTop);
+  return g;
+}
+
+function starShape() {
+  const s = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 ? 0.28 : 0.65, a = (i * Math.PI) / 5 + Math.PI / 2;
+    s[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r);
+  }
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.2, bevelEnabled: false });
+  geo.center();
+  return geo;
+}
+
+function makeTree() {
+  const g = new THREE.Group();
+  g.userData = { kind: 'tree', glow: 0, target: 0 };
+  g.add(mesh(new THREE.CylinderGeometry(0.5, 0.7, 1.6, 10), mat(0x5a3a22), 0, 0.8, 0));
+  const leaf = mat(0x1d6b3b, { emissive: 0x2fae66, emissiveIntensity: 0 });
+  const orbs = [0xff4d5a, 0xffd166, 0x6ec6ff, 0xff9fd2, 0xffffff].map((c) => mat(c, { roughness: 0.25, metalness: 0.4, emissive: c, emissiveIntensity: 0.15 }));
+  const orbGeo = new THREE.SphereGeometry(0.17, 12, 10);
+  for (let i = 0; i < 4; i++) {
+    const r = 3.4 - i * 0.6, base = 1.4 + i * 1.6, n = 8 - i;
+    g.add(mesh(new THREE.ConeGeometry(r, 2.6, 24), leaf, 0, base + 1.3, 0));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + i, fy = 0.28 + (k % 2) * 0.18, rr = r * (1 - fy) + 0.08;
+      g.add(mesh(orbGeo, orbs[(k + i) % 5], Math.sin(a) * rr, base + 2.6 * fy, Math.cos(a) * rr));
+    }
+  }
+  const starMat = mat(0xffd54a, { emissive: 0xffc233, emissiveIntensity: 0.4 });
+  const star = mesh(starShape(), starMat, 0, 9.1, 0);
+  const light = new THREE.PointLight(0xffd08a, 0, 40, 2);
+  light.position.y = 3.5;
+  g.add(star, light);
+
+  g.userData.update = (dt, t) => {
+    const u = g.userData;
+    u.glow += (u.target - u.glow) * Math.min(1, dt * 1.1); // 逐漸發光
+    const pulse = 1 + Math.sin(t * 3) * 0.12 * u.glow;
+    leaf.emissiveIntensity = u.glow * 0.55;
+    orbs.forEach((m) => (m.emissiveIntensity = 0.15 + u.glow * 1.6 * pulse));
+    starMat.emissiveIntensity = 0.4 + u.glow * 2.5 * pulse;
+    light.intensity = u.glow * 320;
+    star.rotation.y += dt * 0.8;
+  };
+  return g;
+}
+
+function gift(x, z, [w, h, d], [c1, c2], rot, wish) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = rot;
+  const body = mat(c1), rib = mat(c2, { roughness: 0.4 });
+  g.add(mesh(new THREE.BoxGeometry(w, h, d), body, 0, h / 2, 0));
+  g.add(mesh(new THREE.BoxGeometry(w + 0.02, h, 0.2), rib, 0, h / 2, 0), mesh(new THREE.BoxGeometry(0.2, h, d + 0.02), rib, 0, h / 2, 0));
+  const lid = new THREE.Group();
+  lid.position.y = h;
+  lid.add(mesh(new THREE.BoxGeometry(w + 0.14, 0.28, d + 0.14), body, 0, 0.14, 0),
+    mesh(new THREE.BoxGeometry(w + 0.16, 0.3, 0.2), rib, 0, 0.14, 0), mesh(new THREE.BoxGeometry(0.2, 0.3, d + 0.16), rib, 0, 0.14, 0),
+    mesh(new THREE.TorusGeometry(0.28, 0.09, 8, 16), rib, -0.3, 0.55, 0), mesh(new THREE.TorusGeometry(0.28, 0.09, 8, 16), rib, 0.3, 0.55, 0));
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
+  orb.position.y = h * 0.5;
+  orb.visible = false;
+  g.add(lid, orb);
+  const u = (g.userData = { kind: 'gift', wish, p: 0, opened: false, h });
+  u.open = () => (u.opened ? false : ((u.opened = true), (orb.visible = true), true));
+  u.update = (dt, t) => {
+    if (!u.opened) return g.scale.setScalar(1 + Math.sin(t * 3 + x) * 0.025); // 未開啟時輕輕跳動，提示可點擊
+    u.p = Math.min(1, u.p + dt / 1.1);
+    const e = 1 - (1 - u.p) ** 3;
+    lid.position.y = h + e * 1.8;
+    lid.rotation.set(e * 0.35, 0, e * 0.7);
+    orb.position.y = h * 0.5 + e * (h * 0.5 + 2.2) + Math.sin(t * 2) * 0.1 * u.p;
+    orb.rotation.y = t;
+  };
+  return g;
+}
+
+function lamp(x, z) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.add(mesh(new THREE.CylinderGeometry(0.1, 0.15, 4.2, 8), mat(0x222a3a, { metalness: 0.6 }), 0, 2.1, 0));
+  g.add(mesh(new THREE.SphereGeometry(0.38, 16, 12), bulbMat, 0, 4.4, 0));
+  g.add(mesh(new THREE.ConeGeometry(0.6, 0.4, 8), mat(0x222a3a), 0, 4.85, 0));
+  const l = new THREE.PointLight(0xffd9a0, 90, 18, 2);
+  l.position.y = 4.3;
+  g.add(l);
+  return g;
+}
+
+function snowman(x, z, rot) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = rot;
+  [[1, 1], [0.75, 2.3], [0.5, 3.3]].forEach(([r, y]) => g.add(mesh(G.ball, snowMat, 0, y, 0)).children.at(-1).scale.setScalar(r));
+  const nose = mesh(new THREE.ConeGeometry(0.1, 0.6, 8), mat(0xff8a1f), 0, 3.3, 0.6);
+  nose.rotation.x = Math.PI / 2;
+  const scarf = mesh(new THREE.TorusGeometry(0.5, 0.12, 8, 16), mat(0xd7263d), 0, 2.85, 0);
+  scarf.rotation.x = Math.PI / 2;
+  const eye = new THREE.SphereGeometry(0.07, 8, 8), coal = mat(0x111111);
+  g.add(nose, scarf, mesh(eye, coal, -0.17, 3.45, 0.45), mesh(eye, coal, 0.17, 3.45, 0.45));
+  return g;
+}
+
+function pines(scene) {
+  const N = isMobile ? 60 : 120;
+  const body = new THREE.InstancedMesh(new THREE.ConeGeometry(1.6, 4.5, 7).translate(0, 3.05, 0), mat(0x1f5a45), N);
+  const top = new THREE.InstancedMesh(new THREE.ConeGeometry(1.15, 2, 7).translate(0, 4.6, 0), snowMat, N);
+  const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.25, 0.3, 1.2, 6).translate(0, 0.6, 0), mat(0x4a3222), N);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+  for (let i = 0; i < N; i++) {
+    const a = Math.random() * 6.283, r = 42 + Math.random() * 30, k = 0.8 + Math.random() * 0.9;
+    m.compose(p.set(Math.sin(a) * r, 0, Math.cos(a) * r), q, s.set(k, k, k));
+    body.setMatrixAt(i, m); top.setMatrixAt(i, m); trunk.setMatrixAt(i, m);
+  }
+  body.castShadow = !isMobile;
+  scene.add(body, top, trunk);
+}
+
+function buildTown(scene) {
+  const tree = makeTree();
+  const burstTex = dotTexture();
+  const ring = mesh(new THREE.RingGeometry(11.5, 14.5, 64), mat(0x44506e), 0, 0.03, 0);
+  ring.rotation.x = -Math.PI / 2;
+  ring.castShadow = false;
+  scene.add(tree, ring);
+
+  const wallColors = [0xe8d5b5, 0xc9d8e8, 0xf0c9c0, 0xd9e8c9, 0xe8c9e0, 0xf3e2a9, 0xb9d3d0, 0xd8c3a5];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2, [x, z] = polar(21, a), h = house(wallColors[i]);
+    h.position.set(x, 0, z); h.rotation.y = a + Math.PI; scene.add(h);
+  }
+  if (!isMobile) for (let i = 0; i < 5; i++) {
+    const a = ((i + 0.5) / 5) * Math.PI * 2, [x, z] = polar(33, a), h = house(wallColors[(i + 3) % 8]);
+    h.position.set(x, 0, z); h.rotation.y = a + Math.PI; scene.add(h);
+  }
+  for (let k = 0; k < 4; k++) scene.add(lamp(...polar(10.5, Math.PI / 4 + (k * Math.PI) / 2)));
+  scene.add(snowman(...polar(8.5, 0.9), 0.9 + Math.PI), snowman(...polar(8.5, -1.1), -1.1 + Math.PI));
+  pines(scene);
+
+  const gifts = [
+    gift(-3.6, 1.2, [1.4, 1.1, 1.4], [0xc8262e, 0xffd166], 0.3, 0),
+    gift(3.8, 2.2, [1.8, 1.5, 1.5], [0x2f6fd6, 0xf5f5f5], -0.4, 1),
+    gift(1.6, 4.8, [1.2, 1.2, 1.2], [0x1f9d55, 0xd7263d], 0.7, 2),
+    gift(-2.4, 4.3, [1.6, 0.9, 1.6], [0x8a4fd6, 0xffd166], -0.2, 3),
+  ];
+  scene.add(...gifts);
+
+  // 開禮物的粒子爆發 + 閃光
+  const BN = 90, bp = new Float32Array(BN * 3), bv = new Float32Array(BN * 3);
+  const bg = new THREE.BufferGeometry();
+  bg.setAttribute('position', new THREE.BufferAttribute(bp, 3));
+  const bm = new THREE.PointsMaterial({ size: 0.5, map: burstTex, color: 0xffe08a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  const sparks = new THREE.Points(bg, bm);
+  sparks.visible = false; sparks.frustumCulled = false;
+  const flash = new THREE.PointLight(0xffe0a0, 0, 25, 2);
+  scene.add(sparks, flash);
+  let life = 0;
+
+  function burst(g) {
+    const v = new THREE.Vector3();
+    g.getWorldPosition(v);
+    v.y += g.userData.h;
+    flash.position.copy(v).y += 1.5;
+    for (let i = 0; i < BN; i++) {
+      bp.set([v.x, v.y, v.z], i * 3);
+      bv.set([(Math.random() - 0.5) * 6, 2 + Math.random() * 7, (Math.random() - 0.5) * 6], i * 3);
+    }
+    life = 1.8; sparks.visible = true;
+  }
+
+  function update(dt, t) {
+    tree.userData.update(dt, t);
+    gifts.forEach((g) => g.userData.update(dt, t));
+    if (life > 0) {
+      life -= dt;
+      for (let i = 0; i < BN; i++) {
+        bv[i * 3 + 1] -= 7 * dt;
+        for (let c = 0; c < 3; c++) bp[i * 3 + c] += bv[i * 3 + c] * dt;
+      }
+      bg.attributes.position.needsUpdate = true;
+      bm.opacity = Math.max(0, life / 1.8);
+      flash.intensity = Math.max(0, life - 1.3) * 900;
+      if (life <= 0) sparks.visible = false;
+    }
+  }
+  return { tree, gifts, burst, update };
+}
+
+// 以 Web Audio 即時合成《Jingle Bells》，不需要音檔，並無限循環
+const NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const hz = (s) => 440 * 2 ** (((12 * (+s[1] + 1) + NOTE[s[0]]) - 69) / 12);
+const A = 'E4:1 E4:1 E4:2 E4:1 E4:1 E4:2 E4:1 G4:1 C4:1.5 D4:.5 E4:4';
+const B = 'F4:1 F4:1 F4:1.5 F4:.5 F4:1 E4:1 E4:1 E4:.5 E4:.5 E4:1 D4:1 D4:1 E4:1 D4:2 G4:2';
+const C = 'F4:1 F4:1 F4:1 F4:1 F4:1 E4:1 E4:1 E4:.5 E4:.5 G4:1 G4:1 F4:1 D4:1 C4:4';
+const SONG = [[A, 'C3'], [B, 'F3'], [A, 'C3'], [C, 'G3']];
+const SPB = 0.4, LOOP = 64; // 每拍秒數、全曲拍數
+
+const events = [];
+SONG.forEach(([str, root], s) => {
+  let t = s * 16;
+  str.split(' ').forEach((tok) => {
+    const [n, d] = tok.split(':');
+    events.push({ t, d: +d, f: hz(n) });
+    t += +d;
+  });
+  for (let b = 0; b < 16; b += 2) events.push({ t: s * 16 + b, d: 2, f: hz(root) * (b % 4 ? 1.5 : 1), bass: true });
+});
+events.sort((a, b) => a.t - b.t);
+
+let ctx, master, timer, idx = 0, loops = 0, t0 = 0, vol = 0.5, playing = false;
+
+function voice(type, f, when, dur, peak) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(peak, when + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.001, when + dur);
+  o.connect(g).connect(master);
+  o.start(when); o.stop(when + dur + 0.05);
+}
+
+function tick() {
+  while (true) {
+    const e = events[idx], when = t0 + (loops * LOOP + e.t) * SPB;
+    if (when > ctx.currentTime + 0.3) break;
+    const dur = e.d * SPB * 0.95;
+    if (e.bass) voice('sine', e.f, when, dur, 0.22);
+    else { voice('triangle', e.f, when, dur, 0.26); voice('sine', e.f * 2, when, dur * 0.5, 0.07); }
+    if (++idx === events.length) { idx = 0; loops++; }
+  }
+}
+
+const music = {
+  start() { // 必須在使用者點擊事件中呼叫
+    if (!ctx) {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      master = ctx.createGain();
+      master.gain.value = vol;
+      master.connect(ctx.destination);
+      t0 = ctx.currentTime + 0.1;
+      timer = setInterval(tick, 80);
+    }
+    ctx.resume();
+    playing = true;
+  },
+  toggle() {
+    if (!ctx) return false;
+    playing ? ctx.suspend() : ctx.resume(); // 暫停時時鐘一併凍結，續播不會錯拍
+    return (playing = !playing);
+  },
+  setVolume(v) {
+    vol = v;
+    if (master) master.gain.setTargetAtTime(v, ctx.currentTime, 0.05);
+  },
+};
+
+
+// 點擊判斷：排除拖曳旋轉（移動超過 8px 或按太久都不算點擊）
+function setupInteraction({ canvas, camera, targets, onTree, onGift }) {
+  const ray = new THREE.Raycaster(), p = new THREE.Vector2();
+  let down = null;
+
+  const pick = (e) => {
+    const r = canvas.getBoundingClientRect();
+    p.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(p, camera);
+    let o = ray.intersectObjects(targets, true)[0]?.object;
+    while (o && !o.userData.kind) o = o.parent;
+    return o;
+  };
+
+  canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY, t: performance.now() }));
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down) return;
+    const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t;
+    down = null;
+    if (moved > 8 || dt > 500) return;
+    const o = pick(e);
+    if (!o) return;
+    o.userData.kind === 'tree' ? onTree(o) : onGift(o);
+  });
+
+  if (!matchMedia('(pointer: coarse)').matches) {
+    canvas.addEventListener('pointermove', (e) => {
+      if (e.buttons) return;
+      canvas.style.cursor = pick(e) ? 'pointer' : 'grab';
+    });
+  }
+}
+
+
+const $ = (s) => document.querySelector(s);
+const { renderer, scene, camera, controls, update } = createScene($('#c'));
+const town = buildTown(scene);
+
+const WISHES = [
+  (n) => `${n}，聖誕快樂！願這個冬夜的燈火，照亮你接下來的每一天。`,
+  (n) => `親愛的${n}，願平安與溫暖停留在你身邊，也願你被好事輕輕包圍。`,
+  (n) => `${n}，謝謝你一直在。這份驚喜，是我想送給你的小小心意。`,
+  (n) => `給${n}：願新的一年，夢想發光，笑容不減，聖誕快樂！`,
+];
+
+let name = '', fly = 0, from, to, hintTimer;
+
+const say = (text, ms = 5000) => {
+  const h = $('#hint');
+  h.textContent = text;
+  h.hidden = false;
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => (h.hidden = true), ms);
+};
+
+const hex = (s) => [...new TextEncoder().encode(s)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (h) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) || [], (x) => parseInt(x, 16)));
+const shareUrl = () => (/claude/.test(location.hostname) ? 'https://claude.ai/artifact/TExVoxkmSJYHKQorSUTTD5' : location.href.split('#')[0]) + '#to-' + hex(name);
+const fromHash = () => { const m = /^#to-([0-9a-f]+)$/.exec(location.hash); try { return m ? unhex(m[1]).slice(0, 20) : ''; } catch (e) { return ''; } };
+
+// 開啟別人分享的連結（?name=小美）時，自動帶入名字
+const q = fromHash();
+if (q) {
+  $('#name').value = q;
+  $('#sub').textContent = `${q}，有人為你準備了一份聖誕驚喜`;
+}
+
+// 進入場景：啟動音樂（需使用者點擊）+ 鏡頭飛入
+$('#intro').addEventListener('submit', (e) => {
+  e.preventDefault();
+  name = $('#name').value.trim();
+  if (!name) return;
+  music.start();
+  music.setVolume(+$('#vol').value);
+  $('#intro').classList.add('out');
+  $('#hud').hidden = false;
+  controls.enabled = false;
+  from = camera.position.clone();
+  const a = Math.atan2(from.x, from.z);
+  to = new THREE.Vector3(Math.sin(a) * 27, 13, Math.cos(a) * 27);
+  fly = 0.001;
+  say('拖曳旋轉・雙指縮放・點擊聖誕樹與禮物盒', 7000);
+});
+
+// 音樂控制
+$('#play').onclick = () => ($('#play').textContent = music.toggle() ? '暫停音樂' : '播放音樂');
+$('#vol').oninput = (e) => music.setVolume(+e.target.value);
+
+// 祝福卡片與 LINE 分享
+function showCard(g) {
+  const text = WISHES[g.userData.wish](name);
+  $('#wish').textContent = text;
+  $('#line').href = 'https://line.me/R/msg/text/?' + encodeURIComponent(`${text}\n${shareUrl()}`);
+  $('#card').hidden = false;
+}
+$('#close').onclick = () => ($('#card').hidden = true);
+$('#copy').onclick = () =>
+  (navigator.clipboard ? navigator.clipboard.writeText(shareUrl()) : Promise.reject()).then(() => say('連結已複製，快傳給朋友吧！', 3000)).catch(() => { const t = document.createElement('textarea'); t.value = shareUrl(); document.body.appendChild(t); t.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} t.remove(); say(ok ? '連結已複製，快傳給朋友吧！' : shareUrl(), ok ? 3000 : 9000); });
+
+setupInteraction({
+  canvas: $('#c'),
+  camera,
+  targets: [town.tree, ...town.gifts],
+  onTree: (t) => {
+    t.userData.target = t.userData.target ? 0 : 1;
+    say(t.userData.target ? '聖誕樹亮起來了！再點點看禮物盒' : '燈熄了，再點一次讓它發光');
+  },
+  onGift: (g) => {
+    if (g.userData.open()) { town.burst(g); setTimeout(() => showCard(g), 900); }
+    else showCard(g);
+  },
+});
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  if (fly) {
+    fly = Math.min(1, fly + dt / 2.8);
+    camera.position.lerpVectors(from, to, 1 - (1 - fly) ** 3);
+    if (fly >= 1) { fly = 0; controls.enabled = true; }
+  }
+  update(dt, t);
+  town.update(dt, t);
+  renderer.render(scene, camera);
+});
+
+})();
+</script>
+</body>
+</html>
